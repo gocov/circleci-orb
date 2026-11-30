@@ -8,10 +8,14 @@
 # arrived: the token, what the CLI detected from the CircleCI variables,
 # and an uploader naming exactly the release the orb pins. The server
 # answers that the commit failed its gate, which the step only reports; run
-# again with fail_on_gate, it must exit 3. Last, a build of a pull request
-# from a fork, which has no token, must upload nothing and pass.
+# again with fail_on_gate, it must exit 3. Then two files in one step: a CLI
+# from v0.42.0 on sends them as one request (both under `profiles`), an
+# older one sends one request per file and the step warns that only the
+# last counts; the expectations follow the pinned version, so the test
+# holds on either side of a bump. Last, a build of a pull request from a
+# fork, which has no token, must upload nothing and pass.
 #
-# By default the script runs under this machine's sh. Two variables change
+# By default the script runs under this machine's sh. Three variables change
 # that:
 #   GOCOV_E2E_IMAGE=alpine:3.22   run it in that image, as a docker executor
 #                                 would (needs docker; busybox sh, wget)
@@ -20,6 +24,12 @@
 #                                 test/stub_curl.sh instead of downloading
 #                                 it, to test against a CLI that is not
 #                                 released yet
+#   GOCOV_E2E_VERSION=vX.Y.Z      the version parameter, and the version the
+#                                 CLI must report, instead of the pin in
+#                                 src/commands/upload.yml: give it with a
+#                                 release dir whose CLI is another version
+#                                 (a release dir's binaries are served
+#                                 whatever version is asked for)
 # The orb's own pipeline (.circleci/test-deploy.yml) remains the test of the
 # packed orb on CircleCI itself.
 set -euo pipefail
@@ -33,8 +43,9 @@ server=
 trap '[ -z "$server" ] || { kill "$server"; wait "$server" || true; } 2>/dev/null; rm -rf "$dir"' EXIT
 chmod 777 "$dir"
 
-want=$(sed -n 's/^ *default: *\(v[0-9]*\.[0-9]*\.[0-9]*\) *$/\1/p' src/commands/upload.yml)
-[ -n "$want" ] || { echo "FAIL: no pinned CLI version in src/commands/upload.yml"; exit 1; }
+pin=$(sed -n 's/^ *default: *\(v[0-9]*\.[0-9]*\.[0-9]*\) *$/\1/p' src/commands/upload.yml)
+[ -n "$pin" ] || { echo "FAIL: no pinned CLI version in src/commands/upload.yml"; exit 1; }
+want=${GOCOV_E2E_VERSION:-$pin}
 image=${GOCOV_E2E_IMAGE:-}
 release=${GOCOV_E2E_RELEASE_DIR:-}
 
@@ -114,11 +125,41 @@ echo "--- upload: the failed gate is reported, and the step passes"
 step 0 0
 says "gocov $want" 'uploaded: 75.0% (3/4 statements)' \
   'gate: failed: total coverage 75% is below the minimum 90%'
-env "${circle[@]}" python3 test/check_request.py "$dir/request.json" e2e-token
+env "${circle[@]}" python3 test/check_request.py "$dir/request.json" e2e-token "$want"
 
 echo "--- the same upload with fail_on_gate: the step exits 3"
 step 3 1
 says 'gate: failed: total coverage 75% is below the minimum 90%' 'coverage gate failed'
+
+# The CLI takes several files in one upload from v0.42.0 on.
+IFS=. read -r major minor _ <<<"${want#v}"
+if [ "$major" -gt 0 ] || [ "$minor" -ge 42 ]; then
+  echo "--- two files in one step: $want sends them as one upload"
+else
+  echo "--- two files in one step: $want sends one upload per file, and the step warns"
+fi
+rm -f "$dir/requests.jsonl"
+printf 'mode: atomic\nexample.com/m/b.go:1.1,2.2 1 0\n' >"$dir/second.out"
+step 0 0 GOCOV_ORB_FILES=coverage.out,second.out
+requests=$(grep -c . "$dir/requests.jsonl")
+if [ "$major" -gt 0 ] || [ "$minor" -ge 42 ]; then
+  says 'uploading 2 files as one report: coverage.out second.out' \
+    'merged 2 files into one report' 'uploaded 2 file(s)'
+  ! grep -qF 'warning' <<<"$out" || { echo "FAIL: a warning, with a CLI that takes several files"; exit 1; }
+  [ "$requests" -eq 1 ] || { echo "FAIL: $requests requests, want 1"; exit 1; }
+  python3 -c '
+import json, sys
+fields = json.load(open(sys.argv[1]))["fields"]
+got = fields.get("profiles", [])
+if "profile" in fields or len(got) != 2 or "a.go" not in got[0] or "b.go" not in got[1]:
+    sys.exit("FAIL: want both files, in order, under profiles; got " + json.dumps(fields))
+' "$dir/request.json"
+  env "${circle[@]}" python3 test/check_request.py "$dir/request.json" e2e-token "$want"
+else
+  says "warning: gocov CLI $want uploads one file at a time" \
+    'gocov: uploading coverage.out' 'gocov: uploading second.out' 'uploaded 2 file(s)'
+  [ "$requests" -eq 2 ] || { echo "FAIL: $requests requests, want 2"; exit 1; }
+fi
 
 echo "--- a pull request from a fork, with no token: nothing is uploaded, and the step passes"
 rm -f "$dir/request.json" "$dir/curl.log"
@@ -127,4 +168,4 @@ says 'Skipping the coverage upload'
 [ ! -e "$dir/request.json" ] || { echo "FAIL: the fork's build uploaded all the same"; exit 1; }
 [ ! -e "$dir/curl.log" ] || { echo "FAIL: the fork's build downloaded the CLI all the same"; exit 1; }
 
-echo "e2e passed: $want uploaded through the orb's script${image:+ in $image}${release:+, served from $release}; a failed gate fails the step only with fail_on_gate, and a fork's build without a token skips the upload"
+echo "e2e passed: $want uploaded through the orb's script${image:+ in $image}${release:+, served from $release}; a failed gate fails the step only with fail_on_gate, two files go up as $want takes them, and a fork's build without a token skips the upload"

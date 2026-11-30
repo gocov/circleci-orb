@@ -1,9 +1,15 @@
 #!/bin/sh
 # The orb's `upload` command: downloads the pinned gocov CLI release for
 # this executor, verifies its sha256 against the checksums.txt published
-# with the same release, and runs `gocov upload` once per file matching the
-# comma-separated globs. Only github.com/gocov/gocov/releases is contacted
-# for the download.
+# with the same release, and uploads the files matching the comma-separated
+# globs. Only github.com/gocov/gocov/releases is contacted for the download.
+#
+# The files of one step are sent as one upload, which the server merges
+# into one report, by a single `gocov upload f1 f2 ...`: the CLI takes
+# several files from v0.42.0 on. An older CLI (an older `version`) takes
+# one file per call, and every call lands in the same part, replacing the
+# one before; with several files the script then uploads them one by one,
+# as it always did, and warns that only the last one counts.
 #
 # The command's parameters arrive as $GOCOV_ORB_*, never spliced into this
 # text, so no parameter value can inject shell. The token, server, part and
@@ -155,7 +161,25 @@ got=$(sha256 "$dir/$asset" 2>/dev/null) || got=
 
 mv "$dir/$asset" "$dir/gocov"
 chmod +x "$dir/gocov"
-"$dir/gocov" version || fail "the downloaded $asset does not run on this executor"
+cli=$("$dir/gocov" version) || fail "the downloaded $asset does not run on this executor"
+echo "$cli"
+
+# The CLI prints "gocov vX.Y.Z", and takes several files in one upload from
+# v0.42.0 on. Anything that does not parse as vMAJOR.MINOR.PATCH (a
+# development build prints "gocov dev") is taken to be newer.
+multi=1
+v=${cli#gocov v}
+case $v in
+  [0-9]*.[0-9]*.[0-9]*)
+    major=${v%%.*}
+    minor=${v#*.}
+    minor=${minor%%.*}
+    case $major$minor in
+      *[!0-9]*) ;;
+      *) [ "$major" -gt 0 ] || [ "$minor" -ge 42 ] || multi=0 ;;
+    esac
+    ;;
+esac
 
 # --- upload
 gate_flag=
@@ -164,12 +188,40 @@ if on "${GOCOV_ORB_FAIL_ON_GATE:-false}"; then
   echo "gocov: fail_on_gate: the step fails, with exit status 3, if the commit fails its coverage gate"
 fi
 
-# Under -fail-on-gate the CLI exits 3 for an upload that landed on a commit
-# failing its gate, and anything else for one that did not land. Every file
-# here goes to the same part, and a part's newer upload replaces the older,
-# so the last upload that landed holds the commit's verdict: exit 0 clears
-# the flag, exit 3 sets it, and any other exit leaves it alone.
+# A failed gate is the verdict fail_on_gate asked to enforce, not upload
+# plumbing, so it does not go through fail(): fail_on_error must not
+# soften it.
+gate_failed() {
+  echo "gocov: error: coverage gate failed (see the gate: line above), failing the step with exit status 3" >&2
+  exit 3
+}
+
 n=$#
+if [ "$n" -gt 1 ] && [ "$multi" -eq 1 ]; then
+  # One call, one upload, one exit status: 0 landed, 3 landed on a commit
+  # failing its gate (only under -fail-on-gate), anything else did not land.
+  echo "gocov: uploading $n files as one report: $*"
+  rc=0
+  "$dir/gocov" upload ${gate_flag:+"$gate_flag"} "$@" || rc=$?
+  case $rc in
+    0) ;;
+    3) gate_failed ;;
+    *) fail "the upload of $n files failed" ;;
+  esac
+  echo "gocov: uploaded $n file(s)"
+  exit 0
+fi
+
+if [ "$n" -gt 1 ]; then
+  echo "gocov: warning: gocov CLI v$v uploads one file at a time, so the $n files of this step replace one another and only the last one counts. To send them as one report, use gocov CLI v0.42.0 or newer (an orb release that defaults to it, or the version parameter); or upload each file with its own gocov/upload step and its own part." >&2
+fi
+
+# One file, or an older CLI: one call per file. Under -fail-on-gate the CLI
+# exits 3 for an upload that landed on a commit failing its gate, and
+# anything else for one that did not land. Every file here goes to the same
+# part, and a part's newer upload replaces the older, so the last upload
+# that landed holds the commit's verdict: exit 0 clears the flag, exit 3
+# sets it, and any other exit leaves it alone.
 failed=0
 gate=0
 for f in "$@"; do
@@ -183,13 +235,9 @@ for f in "$@"; do
   esac
 done
 
-# A failed gate is the verdict fail_on_gate asked to enforce, not upload
-# plumbing, so it does not go through fail(): fail_on_error must not
-# soften it.
 if [ "$gate" -eq 1 ]; then
   [ "$failed" -eq 0 ] || echo "gocov: warning: $failed of $n upload(s) failed" >&2
-  echo "gocov: error: coverage gate failed (see the gate: line above), failing the step with exit status 3" >&2
-  exit 3
+  gate_failed
 fi
 [ "$failed" -eq 0 ] || fail "$failed of $n upload(s) failed"
 echo "gocov: uploaded $n file(s)"

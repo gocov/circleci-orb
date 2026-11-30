@@ -17,13 +17,16 @@ mkdir -p "$bin" "$release" "$work/cover" "$work/my dir" "$work/cover/sub.out"
 cp test/stub_curl.sh "$bin/curl"
 chmod +x "$bin/curl"
 
-# The fake CLI prints the token, server, part and ignore list it saw in the
-# environment and its arguments, then exits with $FAKE_GOCOV_EXIT_<file>
-# for that file (a.out reads FAKE_GOCOV_EXIT_a_out), else $FAKE_GOCOV_EXIT,
-# so a multi-file case can fail one upload and not the other.
+# The fake CLI answers `version` with "gocov $FAKE_GOCOV_VERSION" (a case
+# picks the CLI generation that way; unset, "gocov fake" parses as no
+# release and counts as new). An upload prints the token, server, part and
+# ignore list it saw in the environment and its arguments, then exits with
+# $FAKE_GOCOV_EXIT_<file> for its last file (a.out reads
+# FAKE_GOCOV_EXIT_a_out), else $FAKE_GOCOV_EXIT, so a multi-file case can
+# fail one upload and not the other.
 cat >"$scratch/gocov" <<'FAKE'
 #!/bin/sh
-if [ "$1" = version ]; then echo "gocov fake"; exit 0; fi
+if [ "$1" = version ]; then echo "gocov ${FAKE_GOCOV_VERSION:-fake}"; exit 0; fi
 for last in "$@"; do :; done
 echo "GOCOV_CALLED token=${GOCOV_TOKEN:-<none>} server=${GOCOV_SERVER:-<none>} part=${GOCOV_PART:-<none>} ignore=${GOCOV_IGNORE:-<none>} args=$*"
 key=$(printf '%s' "$last" | tr -c 'A-Za-z0-9' '_')
@@ -67,7 +70,7 @@ EXTRA_PATH=""
 # boolean arrives as 1 or 0. Each case sets the rest before calling run.
 reset() {
   unset GOCOV_TOKEN MY_TOKEN GOCOV_SERVER GOCOV_PART GOCOV_IGNORE CIRCLE_PR_NUMBER \
-    FAKE_GOCOV_EXIT FAKE_GOCOV_EXIT_a_out FAKE_GOCOV_EXIT_b_out
+    FAKE_GOCOV_EXIT FAKE_GOCOV_EXIT_a_out FAKE_GOCOV_EXIT_b_out FAKE_GOCOV_VERSION
   export GOCOV_ORB_FILES=cov.out GOCOV_ORB_TOKEN_VAR=GOCOV_TOKEN GOCOV_ORB_PART='' \
     GOCOV_ORB_IGNORE='' GOCOV_ORB_SERVER='' GOCOV_ORB_FAIL_ON_ERROR=1 \
     GOCOV_ORB_FAIL_ON_GATE=0 GOCOV_ORB_VERSION=v9.9.9
@@ -91,6 +94,11 @@ run() { # run <expected-exit> <description>
 
 has() { grep -qF -- "$1" <<<"$OUT" || { echo "  FAIL: output missing '$1'"; fails=$((fails + 1)); }; }
 lacks() { ! grep -qF -- "$1" <<<"$OUT" || { echo "  FAIL: output should not contain '$1'"; fails=$((fails + 1)); }; }
+calls() { # calls <count>: how many times the script ran `gocov upload`
+  local n
+  n=$(grep -c '^GOCOV_CALLED' <<<"$OUT" || true)
+  [ "$n" = "$1" ] || { echo "  FAIL: $n upload call(s), want $1"; fails=$((fails + 1)); }
+}
 downloads() { # downloads <count>: how many URLs the script asked curl for
   local n
   n=$(grep -c . "$FAKE_CURL_LOG" || true)
@@ -213,15 +221,93 @@ cases() {
 
   # --- the files
   reset
-  export GOCOV_TOKEN=secret GOCOV_ORB_FILES='a.out, cover/*.out ,my dir/c.out'
-  run 0 "comma-separated globs, trimmed, with a space in a path"
+  export GOCOV_TOKEN=secret GOCOV_ORB_FILES='a.out, cover/*.out ,my dir/c.out' FAKE_GOCOV_VERSION=v0.42.0
+  run 0 "comma-separated globs, trimmed, with a space in a path, sent as one upload"
+  has "uploading 4 files as one report: a.out cover/x.out cover/y.out my dir/c.out"
+  has "args=upload a.out cover/x.out cover/y.out my dir/c.out"
+  calls 1
+  # cover/sub.out is a directory: a glob may match it, an upload must not.
+  lacks "cover/sub.out"
+  lacks "warning"
+  has "uploaded 4 file(s)"
+
+  # --- several files: which CLI generation takes them in one call
+  reset
+  export GOCOV_TOKEN=secret GOCOV_ORB_FILES='a.out, cover/*.out ,my dir/c.out' FAKE_GOCOV_VERSION=v0.41.0
+  run 0 "an older CLI uploads one file per call, and warns that the last one counts"
+  has "warning: gocov CLI v0.41.0 uploads one file at a time, so the 4 files of this step replace one another and only the last one counts"
+  has "use gocov CLI v0.42.0 or newer (an orb release that defaults to it, or the version parameter)"
+  has "its own gocov/upload step and its own part"
   has "args=upload a.out"
   has "args=upload cover/x.out"
   has "args=upload cover/y.out"
   has "args=upload my dir/c.out"
-  # cover/sub.out is a directory: a glob may match it, an upload must not.
-  lacks "cover/sub.out"
+  calls 4
+  lacks "files as one report:"
   has "uploaded 4 file(s)"
+
+  for ver in v0.42.0 v0.43.1 v1.0.0 v0.42.0-rc.1 dev fake; do
+    reset
+    export GOCOV_TOKEN=secret GOCOV_ORB_FILES=a.out,b.out FAKE_GOCOV_VERSION=$ver
+    run 0 "CLI 'gocov $ver' takes several files in one call"
+    has "args=upload a.out b.out"
+    calls 1
+    lacks "warning"
+  done
+
+  for ver in v0.9.0 v0.40.2 v0.41.0; do
+    reset
+    export GOCOV_TOKEN=secret GOCOV_ORB_FILES=a.out,b.out FAKE_GOCOV_VERSION=$ver
+    run 0 "CLI 'gocov $ver' takes one file per call"
+    calls 2
+    has "warning: gocov CLI $ver uploads one file at a time"
+  done
+
+  for ver in v0.41.0 v0.42.0; do
+    reset
+    export GOCOV_TOKEN=secret FAKE_GOCOV_VERSION=$ver
+    run 0 "one file with CLI $ver: one call, no warning"
+    has "gocov: uploading cov.out"
+    has "args=upload cov.out"
+    calls 1
+    lacks "warning"
+    lacks "files as one report:"
+  done
+
+  reset
+  export GOCOV_TOKEN=secret GOCOV_ORB_FILES=a.out,b.out FAKE_GOCOV_VERSION=v0.42.0 \
+    GOCOV_ORB_FAIL_ON_GATE=1
+  run 0 "several files in one call take -fail-on-gate"
+  has "args=upload -fail-on-gate a.out b.out"
+  calls 1
+
+  reset
+  export GOCOV_TOKEN=secret GOCOV_ORB_FILES=a.out,b.out FAKE_GOCOV_VERSION=v0.42.0 \
+    GOCOV_ORB_FAIL_ON_GATE=1 GOCOV_ORB_FAIL_ON_ERROR=0 FAKE_GOCOV_EXIT=3
+  run 3 "several files in one call: a failed gate exits 3, even with fail_on_error false"
+  has "error: coverage gate failed"
+  lacks "upload(s) failed"
+  calls 1
+
+  reset
+  export GOCOV_TOKEN=secret GOCOV_ORB_FILES=a.out,b.out FAKE_GOCOV_VERSION=v0.42.0 FAKE_GOCOV_EXIT=1
+  run 1 "several files in one call: a failed upload fails the step"
+  has "error: the upload of 2 files failed"
+  lacks "uploaded 2 file(s)"
+  calls 1
+
+  reset
+  export GOCOV_TOKEN=secret GOCOV_ORB_FILES=a.out,b.out FAKE_GOCOV_VERSION=v0.42.0 FAKE_GOCOV_EXIT=1 \
+    GOCOV_ORB_FAIL_ON_ERROR=0
+  run 0 "several files in one call: a failed upload warns when fail_on_error is false"
+  has "warning: the upload of 2 files failed (fail_on_error is false"
+  lacks "uploaded 2 file(s)"
+
+  reset
+  export GOCOV_TOKEN=secret GOCOV_ORB_FILES=a.out,b.out FAKE_GOCOV_VERSION=v0.42.0 FAKE_GOCOV_EXIT=4 \
+    GOCOV_ORB_FAIL_ON_GATE=1
+  run 1 "several files in one call: any other exit status is a failed upload"
+  has "error: the upload of 2 files failed"
 
   reset
   export GOCOV_TOKEN=secret GOCOV_ORB_FILES='nope/*.out,cov.out'
@@ -298,21 +384,22 @@ cases() {
   has "warning: 1 of 1 upload(s) failed"
   lacks "coverage gate failed"
 
-  # The last upload that landed decides: the part it replaced holds the verdict.
+  # With an older CLI, one call per file: the last upload that landed
+  # decides, as the part it replaced holds the verdict.
   reset
-  export GOCOV_TOKEN=secret GOCOV_ORB_FAIL_ON_GATE=1 GOCOV_ORB_FILES=a.out,b.out \
+  export GOCOV_TOKEN=secret GOCOV_ORB_FAIL_ON_GATE=1 GOCOV_ORB_FILES=a.out,b.out FAKE_GOCOV_VERSION=v0.41.0 \
     FAKE_GOCOV_EXIT_a_out=3 FAKE_GOCOV_EXIT_b_out=0
   run 0 "a later passing upload clears an earlier failed gate"
   lacks "coverage gate failed"
 
   reset
-  export GOCOV_TOKEN=secret GOCOV_ORB_FAIL_ON_GATE=1 GOCOV_ORB_FILES=a.out,b.out \
+  export GOCOV_TOKEN=secret GOCOV_ORB_FAIL_ON_GATE=1 GOCOV_ORB_FILES=a.out,b.out FAKE_GOCOV_VERSION=v0.41.0 \
     FAKE_GOCOV_EXIT_a_out=0 FAKE_GOCOV_EXIT_b_out=3
   run 3 "a later failed gate overrides an earlier pass"
   has "coverage gate failed"
 
   reset
-  export GOCOV_TOKEN=secret GOCOV_ORB_FAIL_ON_GATE=1 GOCOV_ORB_FILES=a.out,b.out \
+  export GOCOV_TOKEN=secret GOCOV_ORB_FAIL_ON_GATE=1 GOCOV_ORB_FILES=a.out,b.out FAKE_GOCOV_VERSION=v0.41.0 \
     FAKE_GOCOV_EXIT_a_out=3 FAKE_GOCOV_EXIT_b_out=1
   run 3 "a failed gate wins over a failed upload, which is warned about"
   has "warning: 1 of 2 upload(s) failed"
