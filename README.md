@@ -227,6 +227,12 @@ is not released yet. The pipeline in `.circleci/` runs all of the above,
 then the packed orb itself on CircleCI, on amd64 and arm64, and publishes
 the version a `vX.Y.Z` tag names once those pass.
 
+A release follows a gocov release by itself: gocov opens a pull request
+here that pins the new CLI and writes the next version as the newest
+`## X.Y.Z` heading of `CHANGELOG.md`, labeled `release`. Merging it tags
+that version (`.github/workflows/tag-on-release-merge.yml`), and the tag's
+pipeline publishes it.
+
 ## License
 
 [MIT](LICENSE). The orb is a thin wrapper around the gocov CLI and is

@@ -1,0 +1,74 @@
+name: tag-on-release-merge
+
+# The merge half of the cross-repo bump: a gocov release opens a bump PR
+# here carrying the `release` label, and merging that PR is the release
+# decision — so this tags the merge commit with the version the PR's
+# CHANGELOG.md entry names and creates the GitHub release. The tag is what
+# publishes: CircleCI builds it, runs the orb's whole pipeline on it and
+# then publishes that version to the orb registry
+# (.circleci/test-deploy.yml).
+#
+# Tags are v-prefixed (v1.2.0): the publish job's tag filter expects it.
+#
+# Only PRs actually labeled `release` do any of this; every other merge
+# is ignored. The escape hatch is by hand: tag the commit and push the tag.
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    if: github.event.pull_request.merged == true && contains(github.event.pull_request.labels.*.name, 'release')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Read the version CHANGELOG.md releases
+        id: next
+        # The newest `## X.Y.Z` heading is the release, as in gocov-action,
+        # upload-pipe and gitlab-component: the bump PR writes it, and the
+        # tag is that version with the v the publish job looks for. gocov's
+        # scripts/bump-wrapper-test.sh runs this step by its name.
+        run: |
+          version=$(sed -n 's/^## \([0-9][0-9.]*\) *$/\1/p' CHANGELOG.md | head -1)
+          [ -n "$version" ] || { echo "no '## X.Y.Z' heading in CHANGELOG.md" >&2; exit 1; }
+          tag="v$version"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "tag $tag already exists — did the bump PR forget its CHANGELOG entry?" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "releasing $tag"
+
+      - name: Tag the merge commit
+        # Values reach the shell through env, never spliced into the script.
+        env:
+          TAG: ${{ steps.next.outputs.tag }}
+          SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag "$TAG" "$SHA"
+          git push origin "refs/tags/$TAG"
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.next.outputs.tag }}
+        # The notes are the version's CHANGELOG.md entry, as in the other
+        # wrappers. The orb itself reaches the registry from CircleCI's
+        # pipeline on the tag, a few minutes after this.
+        run: |
+          awk -v v="${TAG#v}" '/^## /{f = ($2 == v); next} f' CHANGELOG.md >notes.md
+          [ -s notes.md ] || { echo "CHANGELOG.md has no '## ${TAG#v}' entry" >&2; exit 1; }
+          gh release create "$TAG" --title "$TAG" --notes-file notes.md

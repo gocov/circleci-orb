@@ -1,0 +1,11 @@
+# zizmor (the workflow audit), set up as in gocov and the other wrappers.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        # GitHub's own actions and gocov's are referenced by tag; any
+        # third-party action is pinned to a commit, with the version in a
+        # comment that Dependabot keeps current.
+        "actions/*": ref-pin
+        "gocov/*": ref-pin
+        "*": hash-pin
