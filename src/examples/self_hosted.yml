@@ -1,0 +1,26 @@
+description: >
+  Upload to your own gocov server, with the token kept in a context under a
+  name of your choosing. `token` takes the name of the environment
+  variable, never the token itself.
+usage:
+  version: 2.1
+  orbs:
+    gocov: gocov/gocov@1
+  jobs:
+    test:
+      docker:
+        - image: cimg/go:1.27
+      steps:
+        - checkout
+        - run:
+            name: Run the tests
+            command: go test ./... -covermode=atomic -coverprofile=coverage.out
+        - gocov/upload:
+            files: coverage.out
+            server: https://gocov.example.com
+            token: MY_GOCOV_TOKEN
+  workflows:
+    test:
+      jobs:
+        - test:
+            context: coverage

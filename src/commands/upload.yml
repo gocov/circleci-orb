@@ -1,0 +1,83 @@
+description: >
+  Upload coverage file(s) to gocov. Downloads the pinned gocov CLI release
+  for the executor (Linux or macOS, amd64 or arm64), verifies its sha256
+  against the release's checksums.txt, and runs `gocov upload` once per file
+  matching `files`. Commit, branch, repository and pull request are
+  detected by the CLI from CircleCI's own environment variables. Use it
+  after the tests, in the job that wrote the coverage files.
+
+# Parameters reach the script through the step's environment, never spliced
+# into its text, so no parameter value can inject shell. They travel under
+# GOCOV_ORB_* names and not the CLI's own (GOCOV_SERVER, GOCOV_PART,
+# GOCOV_IGNORE): a step variable set to "" would shadow one the job or a
+# context already carries, so the script exports the CLI's only when the
+# parameter is set.
+parameters:
+  files:
+    type: string
+    default: coverage.out
+    description: >
+      Coverage file(s) to upload. Comma-separated, shell globs allowed
+      (e.g. "coverage.out" or "cover/*.out").
+  token:
+    type: env_var_name
+    default: GOCOV_TOKEN
+    description: >
+      Name of the environment variable that holds the workspace's upload
+      token: the variable's name, never the token itself. Set the variable
+      in the project's settings or in a context the job names.
+  part:
+    type: string
+    default: ""
+    description: >
+      Label for this upload when a commit's coverage is split across jobs
+      (e.g. "backend", "frontend"); the server merges the parts uploaded
+      for the same commit into one report.
+  ignore:
+    type: string
+    default: ""
+    description: >
+      Glob patterns for files to leave out of the report, on top of the
+      repo's own ignore settings, comma-separated (e.g.
+      "cmd/preview/**,*_mock.go").
+  server:
+    type: string
+    default: ""
+    description: >
+      gocov server URL. Set it when self-hosting. Left empty, the upload
+      goes to the GOCOV_SERVER environment variable where the job has one,
+      and to https://app.gocov.dev otherwise.
+  fail_on_error:
+    type: boolean
+    default: true
+    description: >
+      Fail the step when installing the CLI or uploading fails. Set it to
+      false to print a warning instead. A build of a pull request from a
+      fork, which has no token, skips the upload and passes either way.
+  fail_on_gate:
+    type: boolean
+    default: false
+    description: >
+      Fail the step, with exit status 3, when the commit fails its coverage
+      gate. Off by default: the verdict is then only printed. Independent
+      of fail_on_error, which cannot soften a failed gate.
+  version:
+    type: string
+    default: v0.41.0
+    description: >
+      gocov CLI version to download, as a gocov/gocov release tag. The
+      default is the version this orb release was tested against.
+
+steps:
+  - run:
+      name: Upload coverage to gocov
+      environment:
+        GOCOV_ORB_FILES: <<parameters.files>>
+        GOCOV_ORB_TOKEN_VAR: <<parameters.token>>
+        GOCOV_ORB_PART: <<parameters.part>>
+        GOCOV_ORB_IGNORE: <<parameters.ignore>>
+        GOCOV_ORB_SERVER: <<parameters.server>>
+        GOCOV_ORB_FAIL_ON_ERROR: <<parameters.fail_on_error>>
+        GOCOV_ORB_FAIL_ON_GATE: <<parameters.fail_on_gate>>
+        GOCOV_ORB_VERSION: <<parameters.version>>
+      command: <<include(scripts/upload.sh)>>

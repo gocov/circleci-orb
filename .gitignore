@@ -1,0 +1,7 @@
+# orb.yml is packed from src/ and published from the pipeline, never from
+# the repository.
+orb.yml
+dist/
+coverage.out
+e2e-scratch.*/
+.DS_Store

@@ -1,0 +1,24 @@
+description: >
+  Upload a Go coverage profile after the tests. The upload token is read
+  from the GOCOV_TOKEN environment variable, set in the project's settings
+  or in a context; commit, branch, repository and pull request are detected.
+  For another language only the test command and `files` change.
+usage:
+  version: 2.1
+  orbs:
+    gocov: gocov/gocov@1
+  jobs:
+    test:
+      docker:
+        - image: cimg/go:1.27
+      steps:
+        - checkout
+        - run:
+            name: Run the tests
+            command: go test ./... -covermode=atomic -coverprofile=coverage.out
+        - gocov/upload:
+            files: coverage.out
+  workflows:
+    test:
+      jobs:
+        - test

@@ -1,0 +1,36 @@
+description: >
+  A commit whose coverage comes from two jobs. Each upload names its part,
+  and gocov merges the parts uploaded for the same commit into one report
+  instead of letting the last upload win.
+usage:
+  version: 2.1
+  orbs:
+    gocov: gocov/gocov@1
+  jobs:
+    backend:
+      docker:
+        - image: cimg/go:1.27
+      steps:
+        - checkout
+        - run:
+            name: Run the Go tests
+            command: go test ./... -covermode=atomic -coverprofile=coverage.out
+        - gocov/upload:
+            files: coverage.out
+            part: backend
+    frontend:
+      docker:
+        - image: cimg/node:lts
+      steps:
+        - checkout
+        - run:
+            name: Run the JavaScript tests
+            command: npm ci && npm test -- --coverage
+        - gocov/upload:
+            files: coverage/lcov.info
+            part: frontend
+  workflows:
+    test:
+      jobs:
+        - backend
+        - frontend

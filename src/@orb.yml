@@ -1,0 +1,12 @@
+version: 2.1
+
+description: >
+  Upload test coverage to gocov from CircleCI: diff coverage on pull
+  requests, commit statuses, a coverage gate and a README badge, on the
+  hosted service or your own server. Go, JavaScript/TypeScript, Java,
+  Python, PHP, Ruby, .NET, Swift and more, with the format detected from
+  the file.
+
+display:
+  home_url: https://docs.gocov.dev/circleci/
+  source_url: https://github.com/gocov/circleci-orb

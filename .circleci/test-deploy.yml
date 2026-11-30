@@ -1,0 +1,92 @@
+# The second half of the orb's pipeline, started by config.yml's `continue`
+# job with the freshly packed orb injected under `orbs: gocov:`. It runs the
+# real `gocov/upload` command on CircleCI, on amd64 and on arm64, against
+# test/fake_server.py, and checks that the pinned CLI detected this very
+# job. On a vX.Y.Z tag, and only once those passed, it publishes that
+# version to the orb registry.
+version: 2.1
+
+orbs:
+  orb-tools: circleci/orb-tools@12.5
+  # Left empty on purpose: `continue` injects the packed orb here.
+  gocov: {}
+
+filters: &filters
+  tags:
+    only: /.*/
+
+release-filters: &release-filters
+  branches:
+    ignore: /.*/
+  tags:
+    only: /^v[0-9]+\.[0-9]+\.[0-9]+$/
+
+jobs:
+  command-test:
+    parameters:
+      resource_class:
+        type: string
+    docker:
+      - image: cimg/python:3.13
+    resource_class: << parameters.resource_class >>
+    environment:
+      # Not a secret: the token the fake server is expected to receive. In
+      # the config and not in the project's settings, so a pull request
+      # from a fork has it too and is tested like any other.
+      GOCOV_TOKEN: e2e-token
+    steps:
+      - checkout
+      - run:
+          name: Start the fake gocov server
+          command: mkdir -p /tmp/gocov-e2e && python3 test/fake_server.py 18766 /tmp/gocov-e2e
+          background: true
+      - run:
+          name: Write a coverage profile and wait for the server
+          command: |
+            printf 'mode: atomic\nexample.com/m/a.go:1.1,3.2 1 1\n' >coverage.out
+            for _ in $(seq 1 50); do
+              (exec 3<>/dev/tcp/127.0.0.1/18766) 2>/dev/null && exit 0
+              sleep 0.1
+            done
+            echo "the fake server did not start" >&2
+            exit 1
+      # The fake server answers that the commit failed its gate, which the
+      # command only reports unless fail_on_gate is set.
+      - gocov/upload:
+          files: coverage.out
+          server: http://127.0.0.1:18766
+      - run:
+          name: Check what the CLI detected and sent
+          command: python3 test/check_request.py /tmp/gocov-e2e/request.json e2e-token
+
+workflows:
+  test-deploy:
+    jobs:
+      - command-test:
+          name: command-test-amd64
+          resource_class: medium
+          filters: *filters
+      - command-test:
+          name: command-test-arm64
+          resource_class: arm.medium
+          filters: *filters
+      # The orb is packed again for publishing, and handed over in the
+      # workspace.
+      - orb-tools/pack:
+          filters: *release-filters
+      - orb-tools/publish:
+          orb_name: gocov/gocov
+          # `github` on an organization connected through the GitHub App;
+          # see config.yml.
+          vcs_type: << pipeline.project.type >>
+          pub_type: production
+          # A tag build has no pull request to comment on.
+          enable_pr_comment: false
+          requires:
+            - orb-tools/pack
+            - command-test-amd64
+            - command-test-arm64
+          # Holds CIRCLE_TOKEN, a personal API token of an owner of the
+          # organization that claimed the `gocov` namespace.
+          context: orb-publishing
+          filters: *release-filters

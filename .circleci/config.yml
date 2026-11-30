@@ -1,0 +1,67 @@
+# The first half of the orb's pipeline, a setup workflow as CircleCI's orb
+# development kit lays it out: lint the YAML, pack src/ into one orb.yml and
+# validate it, review it against CircleCI's orb best practices, shellcheck
+# and test the scripts. `continue` then injects the packed orb into
+# .circleci/test-deploy.yml and runs that, so the orb is tested as a job
+# would use it before anything is published.
+version: 2.1
+setup: true
+
+orbs:
+  orb-tools: circleci/orb-tools@12.5
+  shellcheck: circleci/shellcheck@3.5
+
+# Tags too: a job that a tag-filtered job waits for must itself run on tags,
+# and the release is a tag (see test-deploy.yml).
+filters: &filters
+  tags:
+    only: /.*/
+
+jobs:
+  # What needs no CircleCI to check: the pins agree with each other, the
+  # script's logic holds under sh and bash (no network: curl and the CLI
+  # are stubbed), and the script uploads with the CLI release it pins.
+  script-tests:
+    docker:
+      - image: cimg/python:3.13
+    steps:
+      - checkout
+      - run:
+          name: Check the pinned CLI version is the same everywhere
+          command: ./scripts/check-pins.sh
+      - run:
+          name: Unit-test the upload script
+          command: bash test/upload_test.sh
+      - run:
+          name: Upload to a fake server with the pinned CLI
+          command: bash test/e2e.sh
+
+workflows:
+  lint-pack:
+    jobs:
+      - orb-tools/lint:
+          filters: *filters
+      # Packs src/ and runs `circleci orb validate` on the result.
+      - orb-tools/pack:
+          filters: *filters
+      - orb-tools/review:
+          orb_name: gocov
+          filters: *filters
+      - shellcheck/check:
+          filters: *filters
+      - script-tests:
+          filters: *filters
+      - orb-tools/continue:
+          pipeline_number: << pipeline.number >>
+          # On an organization connected through CircleCI's GitHub App this
+          # value is "circleci", which the job does not take: write
+          # `github` here and in test-deploy.yml instead.
+          vcs_type: << pipeline.project.type >>
+          orb_name: gocov
+          requires:
+            - orb-tools/lint
+            - orb-tools/pack
+            - orb-tools/review
+            - shellcheck/check
+            - script-tests
+          filters: *filters

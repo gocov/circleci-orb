@@ -1,0 +1,25 @@
+description: >
+  Stop the pipeline on the coverage gate, and never on upload plumbing.
+  With fail_on_gate the step exits with status 3 when the commit fails its
+  gate; with fail_on_error off, an upload that did not land only warns.
+usage:
+  version: 2.1
+  orbs:
+    gocov: gocov/gocov@1
+  jobs:
+    test:
+      docker:
+        - image: cimg/python:3.13
+      steps:
+        - checkout
+        - run:
+            name: Run the tests
+            command: pytest --cov --cov-report=xml
+        - gocov/upload:
+            files: coverage.xml
+            fail_on_error: false
+            fail_on_gate: true
+  workflows:
+    test:
+      jobs:
+        - test

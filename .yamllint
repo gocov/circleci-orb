@@ -1,0 +1,8 @@
+# What orb-tools/lint checks src/ against; the same rules as CircleCI's
+# orb template.
+extends: relaxed
+
+rules:
+  line-length:
+    max: 200
+    allow-non-breakable-inline-mappings: true
