@@ -3,7 +3,8 @@
 # real `gocov/upload` command on CircleCI, on amd64 and on arm64, against
 # test/fake_server.py, and checks that the pinned CLI detected this very
 # job. On a vX.Y.Z tag, and only once those passed, it publishes that
-# version to the orb registry.
+# version to the orb registry. On a branch it also uploads this repo's own
+# coverage to app.gocov.dev with the orb, as a user's pipeline would.
 version: 2.1
 
 orbs:
@@ -59,6 +60,35 @@ jobs:
           name: Check what the CLI detected and sent
           command: python3 test/check_request.py /tmp/gocov-e2e/request.json e2e-token
 
+  # The orb against the real thing: this repo's own coverage (selftest/, a
+  # few lines of Go that exist for this) uploaded to app.gocov.dev with the
+  # packed orb at its defaults, the workspace's upload token coming from
+  # the project's GOCOV_TOKEN variable. Each architecture uploads the same
+  # profile as its own part, and the server merges the two into the
+  # commit's report.
+  #
+  # A pull request from a fork has no token; the orb skips the upload there
+  # and the job passes, which is what it promises its users. A build of
+  # this repo's own without the token fails, as theirs would.
+  live-upload:
+    parameters:
+      resource_class:
+        type: string
+      part:
+        type: string
+    docker:
+      - image: cimg/go:1.27
+    resource_class: << parameters.resource_class >>
+    steps:
+      - checkout
+      - run:
+          name: Run the selftest with coverage
+          working_directory: selftest
+          command: go test -covermode=atomic -coverprofile=coverage.out ./...
+      - gocov/upload:
+          files: selftest/coverage.out
+          part: << parameters.part >>
+
 workflows:
   test-deploy:
     jobs:
@@ -70,6 +100,17 @@ workflows:
           name: command-test-arm64
           resource_class: arm.medium
           filters: *filters
+      # No tag filter, so branches only: a tag is the commit main already
+      # uploaded for. And not among what the publish job requires: a
+      # release does not wait on the hosted service.
+      - live-upload:
+          name: live-upload-amd64
+          resource_class: medium
+          part: linux-amd64
+      - live-upload:
+          name: live-upload-arm64
+          resource_class: arm.medium
+          part: linux-arm64
       # The orb is packed again for publishing, and handed over in the
       # workspace.
       - orb-tools/pack:

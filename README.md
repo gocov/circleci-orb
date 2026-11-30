@@ -225,7 +225,10 @@ circleci orb pack src > orb.yml && circleci orb validate orb.yml
 `test/e2e.sh` says how to run it in a Docker image, and against a CLI that
 is not released yet. The pipeline in `.circleci/` runs all of the above,
 then the packed orb itself on CircleCI, on amd64 and arm64, and publishes
-the version a `vX.Y.Z` tag names once those pass.
+the version a `vX.Y.Z` tag names once those pass. On every branch it also
+uploads this repository's own coverage (`selftest/`, a few lines of Go
+that exist for this) to app.gocov.dev with the orb, so each change is
+tried against the hosted service too.
 
 A release follows a gocov release by itself: gocov opens a pull request
 here that pins the new CLI and writes the next version as the newest
