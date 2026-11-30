@@ -74,6 +74,9 @@ workflows:
       # workspace.
       - orb-tools/pack:
           filters: *release-filters
+      # gocov's scripts/verify-release.sh takes this job's commit status on
+      # the tag (`ci/circleci: orb-tools/publish`) as the proof that a
+      # release was published: a new name here has to be given there too.
       - orb-tools/publish:
           orb_name: gocov/gocov
           # `github` on an organization connected through the GitHub App;
