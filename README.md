@@ -1,5 +1,7 @@
 # gocov coverage upload — CircleCI orb
 
+[![coverage](https://app.gocov.dev/badge/github/gocov/circleci-orb.svg)](https://app.gocov.dev/repos/github/gocov/circleci-orb?ref=badge)
+
 Upload test coverage to [gocov](https://app.gocov.dev) from CircleCI —
 Go, JavaScript/TypeScript, Java/Kotlin, Python, PHP, Ruby, .NET, Swift and
 [more](https://docs.gocov.dev/languages/), with the format detected from the
