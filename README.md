@@ -73,7 +73,7 @@ orb.
 | `server` | | gocov server URL, when [self-hosting](#self-hosting). Left empty, the upload goes to `GOCOV_SERVER` where the job has that variable, and to `https://app.gocov.dev` otherwise. |
 | `fail_on_error` | `true` | Fail the step when installing the CLI or uploading fails. Set `false` to only warn. See [when the step fails](#when-the-step-fails). |
 | `fail_on_gate` | `false` | Fail the step, with exit status 3, when the commit fails its [coverage gate](https://docs.gocov.dev/coverage-gate/). See [failing the job on the gate](#failing-the-job-on-the-gate). |
-| `version` | `v0.41.0` | gocov CLI release to install. The default is the one this orb release was tested against. A CLI older than v0.42.0 uploads several files one at a time, and only the last one counts. |
+| `version` | `v0.42.0` | gocov CLI release to install. The default is the one this orb release was tested against. A CLI older than v0.42.0 uploads several files one at a time, and only the last one counts. |
 
 The token is never a parameter's value: the step reads it from the variable
 `token` names, so it never appears in the pipeline's configuration. `part`,

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.0
+
+- Pin gocov CLI v0.42.0 (was v0.41.0).
+
 ## 1.0.0
 
 - Pin gocov CLI v0.41.0, the first release that detects CircleCI builds.
