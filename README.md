@@ -255,7 +255,9 @@ A release follows a gocov release by itself: gocov opens a pull request
 here that pins the new CLI and writes the next version as the newest
 `## X.Y.Z` heading of `CHANGELOG.md`, labeled `release`. Merging it tags
 that version (`.github/workflows/tag-on-release-merge.yml`), and the tag's
-pipeline publishes it.
+pipeline publishes it. A change merged in between writes its changelog
+lines under `## Unreleased`, and that pull request moves them under the
+new heading.
 
 ## License
 
