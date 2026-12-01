@@ -1,8 +1,8 @@
 description: >
   Upload coverage file(s) to gocov. Downloads the pinned gocov CLI release
   for the executor (Linux or macOS, amd64 or arm64), verifies its sha256
-  against the release's checksums.txt, and runs `gocov upload` once per file
-  matching `files`. Commit, branch, repository and pull request are
+  against the release's checksums.txt, and uploads the files matching
+  `files` as one report. Commit, branch, repository and pull request are
   detected by the CLI from CircleCI's own environment variables. Use it
   after the tests, in the job that wrote the coverage files.
 
@@ -18,7 +18,10 @@ parameters:
     default: coverage.out
     description: >
       Coverage file(s) to upload. Comma-separated, shell globs allowed
-      (e.g. "coverage.out" or "cover/*.out").
+      (e.g. "coverage.out" or "cover/*.out"). Several files are sent as one
+      upload and merged into one report, where a line any of them covers
+      is covered, so they must share a coverage format; upload reports of
+      different formats in separate steps, each with its own part.
   token:
     type: env_var_name
     default: GOCOV_TOKEN
@@ -66,7 +69,9 @@ parameters:
     default: v0.41.0
     description: >
       gocov CLI version to download, as a gocov/gocov release tag. The
-      default is the version this orb release was tested against.
+      default is the version this orb release was tested against. A CLI
+      older than v0.42.0 uploads several files one at a time, and only the
+      last one counts.
 
 steps:
   - run:

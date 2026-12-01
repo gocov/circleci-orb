@@ -66,14 +66,14 @@ orb.
 
 | Parameter | Default | Usage |
 |---|---|---|
-| `files` | `coverage.out` | Coverage file(s) to upload, comma-separated, shell globs allowed (`coverage.out`, `cover/*.out`). |
+| `files` | `coverage.out` | Coverage file(s) to upload, comma-separated, shell globs allowed (`coverage.out`, `cover/*.out`). See [several files](#several-files). |
 | `token` | `GOCOV_TOKEN` | Name of the environment variable that holds the upload token: the variable's name, never the token itself. |
 | `part` | | Label for this upload when a commit's coverage is split across jobs; the server merges the parts for the same commit. See [parts](https://docs.gocov.dev/parts/). |
 | `ignore` | | Glob patterns for files to leave out of the report, comma-separated (`cmd/preview/**,*_mock.go`). See [ignoring files](https://docs.gocov.dev/ignoring-files/). |
 | `server` | | gocov server URL, when [self-hosting](#self-hosting). Left empty, the upload goes to `GOCOV_SERVER` where the job has that variable, and to `https://app.gocov.dev` otherwise. |
 | `fail_on_error` | `true` | Fail the step when installing the CLI or uploading fails. Set `false` to only warn. See [when the step fails](#when-the-step-fails). |
 | `fail_on_gate` | `false` | Fail the step, with exit status 3, when the commit fails its [coverage gate](https://docs.gocov.dev/coverage-gate/). See [failing the job on the gate](#failing-the-job-on-the-gate). |
-| `version` | `v0.41.0` | gocov CLI release to install. The default is the one this orb release was tested against. |
+| `version` | `v0.41.0` | gocov CLI release to install. The default is the one this orb release was tested against. A CLI older than v0.42.0 uploads several files one at a time, and only the last one counts. |
 
 The token is never a parameter's value: the step reads it from the variable
 `token` names, so it never appears in the pipeline's configuration. `part`,
@@ -148,10 +148,29 @@ the forge:
 ```
 
 The step then exits with status 3, after the `gate:` line that says why,
-where an upload that failed exits 1. With several files, the last upload
-that landed decides. In a [split build](#split-builds) the gate is judged
+where an upload that failed exits 1. Several files are one upload, with
+one verdict. In a [split build](#split-builds) the gate is judged
 as each part arrives and can fail until the last one lands, so set
 `fail_on_gate` only on a job that uploads after the others.
+
+## Several files
+
+The files `files` matches are sent as one upload, and the server merges
+them into one report: a line any of them covers is covered. That suits a
+test run that writes one profile per package or per test suite:
+
+```yaml
+- gocov/upload:
+    files: cover/*.out
+```
+
+The files of one upload must share a coverage format; the CLI refuses a
+mix. Upload reports of different formats in separate steps, each with its
+own `part`, as in [split builds](#split-builds).
+
+A gocov CLI older than v0.42.0 takes one file per upload: the step then
+uploads the files one by one, each replacing the one before, so only the
+last one counts, and it prints a warning saying so.
 
 ## Split builds
 
