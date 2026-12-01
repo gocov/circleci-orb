@@ -16,6 +16,12 @@ bin="$scratch/bin" release="$scratch/release" work="$scratch/work"
 mkdir -p "$bin" "$release" "$work/cover" "$work/my dir" "$work/cover/sub.out"
 cp test/stub_curl.sh "$bin/curl"
 chmod +x "$bin/curl"
+# The script waits between download attempts; here the wait is only noted.
+cat >"$bin/sleep" <<'SLEEP'
+#!/bin/sh
+echo "SLEPT $1"
+SLEEP
+chmod +x "$bin/sleep"
 
 # The fake CLI answers `version` with "gocov $FAKE_GOCOV_VERSION" (a case
 # picks the CLI generation that way; unset, "gocov fake" parses as no
@@ -70,7 +76,8 @@ EXTRA_PATH=""
 # boolean arrives as 1 or 0. Each case sets the rest before calling run.
 reset() {
   unset GOCOV_TOKEN MY_TOKEN GOCOV_SERVER GOCOV_PART GOCOV_IGNORE CIRCLE_PR_NUMBER \
-    FAKE_GOCOV_EXIT FAKE_GOCOV_EXIT_a_out FAKE_GOCOV_EXIT_b_out FAKE_GOCOV_VERSION
+    FAKE_GOCOV_EXIT FAKE_GOCOV_EXIT_a_out FAKE_GOCOV_EXIT_b_out FAKE_GOCOV_VERSION \
+    FAKE_CURL_FAILS
   export GOCOV_ORB_FILES=cov.out GOCOV_ORB_TOKEN_VAR=GOCOV_TOKEN GOCOV_ORB_PART='' \
     GOCOV_ORB_IGNORE='' GOCOV_ORB_SERVER='' GOCOV_ORB_FAIL_ON_ERROR=1 \
     GOCOV_ORB_FAIL_ON_GATE=0 GOCOV_ORB_VERSION=v9.9.9
@@ -344,9 +351,33 @@ cases() {
 
   reset
   export GOCOV_TOKEN=secret FAKE_RELEASE_DIR="$missing"
-  run 1 "a release that does not exist fails"
+  run 1 "a release that does not exist fails, after four attempts"
   has "could not download gocov-"
   has "release v9.9.9"
+  downloads 4
+  has "SLEPT 2"
+  has "SLEPT 4"
+  has "SLEPT 6"
+  lacks "GOCOV_CALLED"
+
+  # GitHub's release downloads have answered with an HTTP error that
+  # passes: the binary arrives on the third attempt, checksums.txt on its
+  # first.
+  reset
+  export GOCOV_TOKEN=secret FAKE_CURL_FAILS=2
+  run 0 "a download that fails twice is tried again, and the upload goes ahead"
+  downloads 4
+  has "the download failed, trying again in 2s (attempt 2 of 4)"
+  has "the download failed, trying again in 4s (attempt 3 of 4)"
+  lacks "attempt 4 of 4"
+  calls 1
+
+  reset
+  export GOCOV_TOKEN=secret
+  run 0 "a download that works the first time waits for nothing"
+  downloads 2
+  lacks "SLEPT"
+  lacks "trying again"
 
   reset
   export GOCOV_TOKEN=secret

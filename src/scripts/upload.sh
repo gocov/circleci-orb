@@ -126,16 +126,27 @@ base="https://github.com/gocov/gocov/releases/download/$version"
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 
-# -f keeps an HTTP error, such as a release that does not exist, a failure
-# once the retries are spent.
+# fetch <url> <file>: up to four attempts, a little further apart each
+# time, whatever the failure was. curl's own --retry gives up at once on an
+# answer it does not know as transient, and GitHub's release downloads
+# have given CircleCI such answers (an HTTP 618); wget does not retry an
+# HTTP error at all. -f keeps an HTTP error, such as a release that does
+# not exist, a failure once the attempts are spent.
 fetch() {
-  if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --retry 3 --retry-delay 2 -o "$2" "$1"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -q -O "$2" "$1"
-  else
-    fail "neither curl nor wget is installed in this executor"
-  fi
+  attempt=1
+  while :; do
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL -o "$2" "$1" && return 0
+    elif command -v wget >/dev/null 2>&1; then
+      wget -q -O "$2" "$1" && return 0
+    else
+      fail "neither curl nor wget is installed in this executor"
+    fi
+    [ "$attempt" -lt 4 ] || return 1
+    echo "gocov: the download failed, trying again in $((attempt * 2))s (attempt $((attempt + 1)) of 4)" >&2
+    sleep $((attempt * 2))
+    attempt=$((attempt + 1))
+  done
 }
 
 # sha256sum on Linux, shasum on macOS. Prints nothing when neither exists.
