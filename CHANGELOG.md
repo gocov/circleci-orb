@@ -1,5 +1,14 @@
 # Changelog
 
+Changes merged since the last release wait under `## Unreleased`; the
+next release moves them under its version.
+
+## Unreleased
+
+- The CLI download is tried up to four times, a few seconds apart,
+  whatever the failure. It used to give up at once on an HTTP error that
+  curl does not retry, and with wget on any failure.
+
 ## 1.1.0
 
 - Pin gocov CLI v0.42.0 (was v0.41.0).

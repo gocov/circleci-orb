@@ -38,18 +38,21 @@ if [ -n "$bad" ]; then
   exit 1
 fi
 
-# The newest CHANGELOG.md entry is the release the next tag publishes, and
-# names the CLI it pins in the phrase every entry uses, "Pin gocov CLI
-# v0.41.0 (was v0.40.0)". Only the first "gocov CLI vX" is matched, not the
-# version it replaces. An entry that changes nothing about the CLI need
-# not name one; one that contradicts the command fails. The same check runs
-# in gocov-action, upload-pipe and gitlab-component.
+# The newest `## X.Y.Z` entry of CHANGELOG.md is the release the next tag
+# publishes, and names the CLI it pins in the phrase every entry uses,
+# "Pin gocov CLI v0.41.0 (was v0.40.0)". Only the first "gocov CLI vX" is
+# matched, not the version it replaces. An entry that changes nothing
+# about the CLI need not name one; one that contradicts the command fails.
+# Lines waiting under `## Unreleased` are not an entry yet and are not
+# read: the next bump PR moves them under its version, after the line that
+# names the CLI. The same check runs in gocov-action, upload-pipe and
+# gitlab-component.
 version=$(sed -n 's/^## \([0-9][0-9.]*\) *$/\1/p' CHANGELOG.md | head -1)
 if [ -z "$version" ]; then
   echo "check-pins: no '## X.Y.Z' heading in CHANGELOG.md." >&2
   exit 1
 fi
-claimed=$(awk '/^## /{n++} n==1' CHANGELOG.md | sed -n 's/.*gocov CLI \(v[0-9][0-9.]*[0-9]\).*/\1/p' | head -1)
+claimed=$(awk '/^## /{f = /^## [0-9]/; n += f} f && n==1' CHANGELOG.md | sed -n 's/.*gocov CLI \(v[0-9][0-9.]*[0-9]\).*/\1/p' | head -1)
 if [ -n "$claimed" ] && [ "$claimed" != "$default" ]; then
   echo "check-pins: CHANGELOG.md's $version entry says it pins $claimed, but src/commands/upload.yml pins $default." >&2
   exit 1
