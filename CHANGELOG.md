@@ -3,8 +3,9 @@
 Changes merged since the last release wait under `## Unreleased`; the
 next release moves them under its version.
 
-## Unreleased
+## 1.4.0
 
+- Pin gocov CLI v0.45.0 (was v0.44.0).
 - A `test_results` parameter: JUnit XML reports, comma-separated paths
   and globs, uploaded with `gocov upload-tests` after the coverage, with
   the same token, server and part, for gocov's list of slowest tests. They
