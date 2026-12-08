@@ -6,20 +6,20 @@
 # pinned release is downloaded and checksum-verified, and a real profile is
 # uploaded to test/fake_server.py. test/check_request.py then checks what
 # arrived: the token, what the CLI detected from the CircleCI variables,
-# and an uploader naming exactly the release the orb pins. The server
-# answers that the commit failed its gate, which the step only reports; run
-# again with fail_on_gate, it must exit 3. Then two files in one step: a CLI
-# from v0.42.0 on sends them as one request (both under `profiles`), an
-# older one sends one request per file and the step warns that only the
-# last counts; the expectations follow the pinned version, so the test
-# holds on either side of a bump. Then two JUnit reports beside the
-# coverage (test_results): a CLI with `gocov upload-tests` sends them after
-# the coverage, as a request of their own that check_request.py checks
-# like the coverage's, still sends them when the gate fails and the step
-# exits 3, and a server refusing them only makes the step warn; a CLI from
-# before the command sends none, and the step warns and passes. Last, a
-# build of a pull request from a fork, which has no token, must upload
-# nothing and pass.
+# and an uploader naming exactly the release the orb pins. The step also
+# has two JUnit reports (test_results): a CLI with `gocov upload-tests`
+# sends them after the coverage, as a request of their own that
+# check_request.py checks like the coverage's; a CLI from before the
+# command sends none, and the step warns. The server answers that the
+# commit failed its gate, which the step only reports; run again with
+# fail_on_gate, it must exit 3, the test results going up all the same.
+# Then two files in one step, without test_results: a CLI from v0.42.0 on
+# sends them as one request (both under `profiles`), an older one sends one
+# request per file and the step warns that only the last counts; the
+# expectations follow the pinned version, so the test holds on either side
+# of a bump. A server refusing the test results only makes the step warn.
+# Last, a build of a pull request from a fork, which has no token, must
+# upload nothing and pass.
 #
 # By default the script runs under this machine's sh. Three variables change
 # that:
@@ -127,15 +127,50 @@ says() {
   done
 }
 
-echo "--- upload: the failed gate is reported, and the step passes"
-step 0 0
+# Two JUnit reports for test_results: three test cases between them, one
+# failed, one skipped.
+mkdir -p "$dir/junit"
+printf '<testsuite name="unit"><testcase name="a"/><testcase name="b"><failure/></testcase></testsuite>\n' >"$dir/junit/unit.xml"
+printf '<testsuite name="e2e"><testcase name="c"><skipped/></testcase></testsuite>\n' >"$dir/junit/e2e.xml"
+# test_count: how many test-results requests the server has recorded.
+test_count() { if [ -e "$dir/test-results.jsonl" ]; then grep -c . "$dir/test-results.jsonl"; else echo 0; fi; }
+
+echo "--- upload with test_results: the failed gate is reported, and the step passes"
+step 0 0 GOCOV_ORB_TEST_RESULTS='junit/*.xml'
 says "gocov $want" 'uploaded: 75.0% (3/4 statements)' \
   'gate: failed: total coverage 75% is below the minimum 90%'
 env "${circle[@]}" python3 test/check_request.py "$dir/request.json" e2e-token "$want"
+# Whether the CLI has upload-tests is read from the step's own output: the
+# checks follow it, so the test holds on either side of the bump to a CLI
+# that has the command. The final line says which side it was.
+if grep -qF 'has no upload-tests command' <<<"$out"; then
+  tests=0
+  says "warning: gocov CLI $want has no upload-tests command, so the test results were not uploaded"
+  [ "$(test_count)" -eq 0 ] || { echo "FAIL: test results arrived all the same"; exit 1; }
+else
+  tests=1
+  says 'uploading test results: junit/e2e.xml junit/unit.xml' \
+    'uploaded test results for 0123456: 3 cases (1 failed, 1 skipped)'
+  [ "$(test_count)" -eq 1 ] || { echo "FAIL: $(test_count) test-results requests, want 1"; exit 1; }
+  env "${circle[@]}" python3 test/check_request.py --test-results "$dir/test-results.json" e2e-token "$want"
+  python3 -c '
+import json, sys
+got = json.load(open(sys.argv[1]))["fields"].get("reports", [])
+if len(got) != 2 or "\"e2e\"" not in got[0] or "\"unit\"" not in got[1]:
+    sys.exit("FAIL: want both reports, in order, under reports; got " + json.dumps(got))
+' "$dir/test-results.json"
+fi
 
-echo "--- the same upload with fail_on_gate: the step exits 3"
-step 3 1
+echo "--- the same upload with fail_on_gate: the step exits 3, test results or not"
+rm -f "$dir/test-results.jsonl"
+step 3 1 GOCOV_ORB_TEST_RESULTS='junit/*.xml'
 says 'gate: failed: total coverage 75% is below the minimum 90%' 'coverage gate failed'
+if [ "$tests" -eq 1 ]; then
+  says 'uploaded test results for 0123456'
+  [ "$(test_count)" -eq 1 ] || { echo "FAIL: no test results after the failed gate"; exit 1; }
+else
+  says 'has no upload-tests command'
+fi
 
 # The CLI takes several files in one upload from v0.42.0 on.
 IFS=. read -r major minor _ <<<"${want#v}"
@@ -144,7 +179,7 @@ if [ "$major" -gt 0 ] || [ "$minor" -ge 42 ]; then
 else
   echo "--- two files in one step: $want sends one upload per file, and the step warns"
 fi
-rm -f "$dir/requests.jsonl"
+rm -f "$dir/requests.jsonl" "$dir/test-results.jsonl"
 printf 'mode: atomic\nexample.com/m/b.go:1.1,2.2 1 0\n' >"$dir/second.out"
 step 0 0 GOCOV_ORB_FILES=coverage.out,second.out
 requests=$(grep -c . "$dir/requests.jsonl")
@@ -167,50 +202,11 @@ else
   [ "$requests" -eq 2 ] || { echo "FAIL: $requests requests, want 2"; exit 1; }
 fi
 
-# Two JUnit reports: three test cases between them, one failed, one skipped.
-mkdir -p "$dir/junit"
-printf '<testsuite name="unit"><testcase name="a"/><testcase name="b"><failure/></testcase></testsuite>\n' >"$dir/junit/unit.xml"
-printf '<testsuite name="e2e"><testcase name="c"><skipped/></testcase></testsuite>\n' >"$dir/junit/e2e.xml"
-# test_count: how many test-results requests the server has recorded.
-test_count() { if [ -e "$dir/test-results.jsonl" ]; then grep -c . "$dir/test-results.jsonl"; else echo 0; fi; }
+# The two-files step had no test_results: it sent none.
+[ "$(test_count)" -eq 0 ] || { echo "FAIL: test results sent without test_results"; exit 1; }
 
-# Whether the CLI has upload-tests is read from the step's own output: the
-# tests below follow it, so the test holds on either side of the bump to a
-# CLI that has the command. The final line says which side it was.
-echo "--- test results beside the coverage: one request of their own, or a warning from a CLI without upload-tests"
-rm -f "$dir/request.json" "$dir/test-results.json" "$dir/test-results.jsonl"
-step 0 0 GOCOV_ORB_TEST_RESULTS='junit/*.xml'
-says 'uploaded: 75.0% (3/4 statements)'
-env "${circle[@]}" python3 test/check_request.py "$dir/request.json" e2e-token "$want"
-if grep -qF 'has no upload-tests command' <<<"$out"; then
-  tests=0
-  says "warning: gocov CLI $want has no upload-tests command, so the test results were not uploaded"
-  [ "$(test_count)" -eq 0 ] || { echo "FAIL: test results arrived all the same"; exit 1; }
-else
-  tests=1
-  says 'uploading test results: junit/e2e.xml junit/unit.xml' \
-    'uploaded test results for 0123456: 3 cases (1 failed, 1 skipped)'
-  [ "$(test_count)" -eq 1 ] || { echo "FAIL: $(test_count) test-results requests, want 1"; exit 1; }
-  env "${circle[@]}" python3 test/check_request.py --test-results "$dir/test-results.json" e2e-token "$want"
-  python3 -c '
-import json, sys
-got = json.load(open(sys.argv[1]))["fields"].get("reports", [])
-if len(got) != 2 or "\"e2e\"" not in got[0] or "\"unit\"" not in got[1]:
-    sys.exit("FAIL: want both reports, in order, under reports; got " + json.dumps(got))
-' "$dir/test-results.json"
-fi
-
-echo "--- test results with fail_on_gate: the step still exits 3"
-rm -f "$dir/test-results.jsonl"
-step 3 1 GOCOV_ORB_TEST_RESULTS='junit/*.xml'
-says 'coverage gate failed'
-if [ "$tests" -eq 1 ]; then
-  says 'uploaded test results for 0123456'
-  [ "$(test_count)" -eq 1 ] || { echo "FAIL: no test results after the failed gate"; exit 1; }
-else
-  says 'has no upload-tests command'
-fi
-
+# A CLI without the command never reaches the server, so this case is for
+# one that has it.
 if [ "$tests" -eq 1 ]; then
   echo "--- the server refuses the test results: the step warns, and passes"
   echo 422 >"$dir/test-results-status"

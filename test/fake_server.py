@@ -27,7 +27,6 @@ import email.parser
 import email.policy
 import json
 import os
-import re
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -78,13 +77,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def test_results(self, req):
         record("test-results.json", "test-results.jsonl", req)
-        try:
-            with open(os.path.join(out, "test-results-status")) as f:
-                status = int(f.read().strip())
-        except FileNotFoundError:
-            status = 201
-        if status != 201:
-            self.answer(status, {"error": "the fake server refuses these test results"})
+        refuse = os.path.join(out, "test-results-status")
+        if os.path.exists(refuse):
+            with open(refuse) as f:
+                self.answer(int(f.read()), {"error": "the fake server refuses these test results"})
             return
         fields = req["fields"]
         xml = "".join(fields.get("reports", []))
@@ -92,9 +88,9 @@ class Handler(BaseHTTPRequestHandler):
             "commit": fields.get("commit", ""),
             "branch": fields.get("branch", ""),
             "part": fields.get("part") or "default",
-            "cases": len(re.findall(r"<testcase\b", xml)),
-            "failed": len(re.findall(r"<(?:failure|error)\b", xml)),
-            "skipped": len(re.findall(r"<skipped\b", xml)),
+            "cases": xml.count("<testcase"),
+            "failed": xml.count("<failure") + xml.count("<error"),
+            "skipped": xml.count("<skipped"),
         })
 
     def answer(self, status, obj):

@@ -11,12 +11,9 @@
 # one before; with several files the script then uploads them one by one,
 # as it always did, and warns that only the last one counts.
 #
-# With test_results set, the JUnit XML reports it matches go up after the
-# coverage, by one `gocov upload-tests r1 r2 ...`, whatever became of the
-# coverage upload: an EXIT trap runs it on the way out, once the CLI is
-# installed. Test results never change the step's exit status: a pattern
-# that matches nothing, a CLI without the command or an upload that failed
-# is a warning, whatever fail_on_error says.
+# The JUnit XML reports test_results matches go up after the coverage with
+# `gocov upload-tests`, and never change the exit status (see
+# upload_test_results).
 #
 # The command's parameters arrive as $GOCOV_ORB_*, never spliced into this
 # text, so no parameter value can inject shell. The token, server, part and
@@ -131,7 +128,14 @@ asset="gocov-$os-$arch"
 base="https://github.com/gocov/gocov/releases/download/$version"
 
 dir=$(mktemp -d)
-trap 'rm -rf "$dir"' EXIT
+# on_exit, the EXIT trap: the test results once the CLI is ready (see
+# upload_test_results), then the download directory.
+cli_ready=
+on_exit() {
+  [ -z "$cli_ready" ] || upload_test_results
+  rm -rf "$dir"
+}
+trap on_exit EXIT
 
 # fetch <url> <file>: up to four attempts, a little further apart each
 # time, whatever the failure was. curl's own --retry gives up at once on an
@@ -200,13 +204,16 @@ case $v in
 esac
 
 # --- test results: every match of test_results's comma-separated globs,
-# sent with one `gocov upload-tests`. It runs from the EXIT trap, after
-# the step's status is settled, so it only ever warns and returns: no
-# exit, no fail(), nothing that set -e could abort on. A function's
-# positional parameters are its own, so the matches are gathered in them
-# as the coverage files were, without touching the script's.
+# sent with one `gocov upload-tests`, with the token, server and part the
+# coverage upload had. on_exit runs it once the CLI is ready, so the
+# reports go up whatever came of the coverage upload, and it only ever
+# warns and returns 0, whatever fail_on_error says: an EXIT trap keeps the
+# step's exit status in bash, dash and busybox sh unless it exits or,
+# under set -e, fails. A function's positional parameters are its own, so
+# the matches are gathered in them as the coverage files were.
 upload_test_results() {
   tr_value=${GOCOV_ORB_TEST_RESULTS:-}
+  [ -n "$tr_value" ] || return 0
   tr_ifs=$IFS
   set -f
   IFS=,
@@ -239,22 +246,14 @@ upload_test_results() {
     echo "gocov: warning: gocov CLI ${cli#gocov } has no upload-tests command, so the test results were not uploaded: use a newer gocov CLI (an orb release that defaults to one, or the version parameter)" >&2
     return 0
   fi
-  # The token, server and part reach it through the environment, as they
-  # reach `gocov upload`.
   echo "gocov: uploading test results: $*"
-  if ! "$dir/gocov" upload-tests "$@"; then
+  "$dir/gocov" upload-tests "$@" ||
     echo "gocov: warning: the test-results upload failed (see above); test results never fail the step" >&2
-  fi
   return 0
 }
-
-# From here on every way out (the end of the script, fail(), gate_failed)
-# uploads the test results before the shell ends. An EXIT trap keeps the
-# status the script exits with, in bash, dash and busybox sh alike, and
-# the function always returns 0, so the step passes or fails on the
-# coverage alone. Not before this point: until the CLI is verified and
-# runs there is nothing to upload with.
-[ -z "${GOCOV_ORB_TEST_RESULTS:-}" ] || trap 'upload_test_results; rm -rf "$dir"' EXIT
+# The CLI is verified and runs: from here on every way out uploads the test
+# results first.
+cli_ready=1
 
 # --- upload
 gate_flag=
