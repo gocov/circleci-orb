@@ -12,8 +12,14 @@
 # from v0.42.0 on sends them as one request (both under `profiles`), an
 # older one sends one request per file and the step warns that only the
 # last counts; the expectations follow the pinned version, so the test
-# holds on either side of a bump. Last, a build of a pull request from a
-# fork, which has no token, must upload nothing and pass.
+# holds on either side of a bump. Then two JUnit reports beside the
+# coverage (test_results): a CLI with `gocov upload-tests` sends them after
+# the coverage, as a request of their own that check_request.py checks
+# like the coverage's, still sends them when the gate fails and the step
+# exits 3, and a server refusing them only makes the step warn; a CLI from
+# before the command sends none, and the step warns and passes. Last, a
+# build of a pull request from a fork, which has no token, must upload
+# nothing and pass.
 #
 # By default the script runs under this machine's sh. Three variables change
 # that:
@@ -161,11 +167,70 @@ else
   [ "$requests" -eq 2 ] || { echo "FAIL: $requests requests, want 2"; exit 1; }
 fi
 
+# Two JUnit reports: three test cases between them, one failed, one skipped.
+mkdir -p "$dir/junit"
+printf '<testsuite name="unit"><testcase name="a"/><testcase name="b"><failure/></testcase></testsuite>\n' >"$dir/junit/unit.xml"
+printf '<testsuite name="e2e"><testcase name="c"><skipped/></testcase></testsuite>\n' >"$dir/junit/e2e.xml"
+# test_count: how many test-results requests the server has recorded.
+test_count() { if [ -e "$dir/test-results.jsonl" ]; then grep -c . "$dir/test-results.jsonl"; else echo 0; fi; }
+
+# Whether the CLI has upload-tests is read from the step's own output: the
+# tests below follow it, so the test holds on either side of the bump to a
+# CLI that has the command. The final line says which side it was.
+echo "--- test results beside the coverage: one request of their own, or a warning from a CLI without upload-tests"
+rm -f "$dir/request.json" "$dir/test-results.json" "$dir/test-results.jsonl"
+step 0 0 GOCOV_ORB_TEST_RESULTS='junit/*.xml'
+says 'uploaded: 75.0% (3/4 statements)'
+env "${circle[@]}" python3 test/check_request.py "$dir/request.json" e2e-token "$want"
+if grep -qF 'has no upload-tests command' <<<"$out"; then
+  tests=0
+  says "warning: gocov CLI $want has no upload-tests command, so the test results were not uploaded"
+  [ "$(test_count)" -eq 0 ] || { echo "FAIL: test results arrived all the same"; exit 1; }
+else
+  tests=1
+  says 'uploading test results: junit/e2e.xml junit/unit.xml' \
+    'uploaded test results for 0123456: 3 cases (1 failed, 1 skipped)'
+  [ "$(test_count)" -eq 1 ] || { echo "FAIL: $(test_count) test-results requests, want 1"; exit 1; }
+  env "${circle[@]}" python3 test/check_request.py --test-results "$dir/test-results.json" e2e-token "$want"
+  python3 -c '
+import json, sys
+got = json.load(open(sys.argv[1]))["fields"].get("reports", [])
+if len(got) != 2 or "\"e2e\"" not in got[0] or "\"unit\"" not in got[1]:
+    sys.exit("FAIL: want both reports, in order, under reports; got " + json.dumps(got))
+' "$dir/test-results.json"
+fi
+
+echo "--- test results with fail_on_gate: the step still exits 3"
+rm -f "$dir/test-results.jsonl"
+step 3 1 GOCOV_ORB_TEST_RESULTS='junit/*.xml'
+says 'coverage gate failed'
+if [ "$tests" -eq 1 ]; then
+  says 'uploaded test results for 0123456'
+  [ "$(test_count)" -eq 1 ] || { echo "FAIL: no test results after the failed gate"; exit 1; }
+else
+  says 'has no upload-tests command'
+fi
+
+if [ "$tests" -eq 1 ]; then
+  echo "--- the server refuses the test results: the step warns, and passes"
+  echo 422 >"$dir/test-results-status"
+  step 0 0 GOCOV_ORB_TEST_RESULTS='junit/*.xml'
+  rm -f "$dir/test-results-status"
+  says 'uploaded: 75.0% (3/4 statements)' 'the fake server refuses these test results' \
+    'warning: the test-results upload failed (see above); test results never fail the step'
+fi
+
 echo "--- a pull request from a fork, with no token: nothing is uploaded, and the step passes"
-rm -f "$dir/request.json" "$dir/curl.log"
-step 0 1 GOCOV_TOKEN= CIRCLE_PR_NUMBER=42
+rm -f "$dir/request.json" "$dir/curl.log" "$dir/test-results.jsonl"
+step 0 1 GOCOV_TOKEN= CIRCLE_PR_NUMBER=42 GOCOV_ORB_TEST_RESULTS='junit/*.xml'
 says 'Skipping the coverage upload'
 [ ! -e "$dir/request.json" ] || { echo "FAIL: the fork's build uploaded all the same"; exit 1; }
+[ "$(test_count)" -eq 0 ] || { echo "FAIL: the fork's build uploaded test results all the same"; exit 1; }
 [ ! -e "$dir/curl.log" ] || { echo "FAIL: the fork's build downloaded the CLI all the same"; exit 1; }
 
-echo "e2e passed: $want uploaded through the orb's script${image:+ in $image}${release:+, served from $release}; a failed gate fails the step only with fail_on_gate, two files go up as $want takes them, and a fork's build without a token skips the upload"
+if [ "$tests" -eq 1 ]; then
+  tests_said="test results go up after the coverage, after a failed gate too, and a refusal only warns"
+else
+  tests_said="test results are skipped with a warning, as $want has no upload-tests"
+fi
+echo "e2e passed: $want uploaded through the orb's script${image:+ in $image}${release:+, served from $release}; a failed gate fails the step only with fail_on_gate, two files go up as $want takes them, $tests_said, and a fork's build without a token skips the upload"

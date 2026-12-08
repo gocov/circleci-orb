@@ -11,6 +11,13 @@
 # one before; with several files the script then uploads them one by one,
 # as it always did, and warns that only the last one counts.
 #
+# With test_results set, the JUnit XML reports it matches go up after the
+# coverage, by one `gocov upload-tests r1 r2 ...`, whatever became of the
+# coverage upload: an EXIT trap runs it on the way out, once the CLI is
+# installed. Test results never change the step's exit status: a pattern
+# that matches nothing, a CLI without the command or an upload that failed
+# is a warning, whatever fail_on_error says.
+#
 # The command's parameters arrive as $GOCOV_ORB_*, never spliced into this
 # text, so no parameter value can inject shell. The token, server, part and
 # ignore list reach the CLI through its own environment variables (never
@@ -191,6 +198,63 @@ case $v in
     esac
     ;;
 esac
+
+# --- test results: every match of test_results's comma-separated globs,
+# sent with one `gocov upload-tests`. It runs from the EXIT trap, after
+# the step's status is settled, so it only ever warns and returns: no
+# exit, no fail(), nothing that set -e could abort on. A function's
+# positional parameters are its own, so the matches are gathered in them
+# as the coverage files were, without touching the script's.
+upload_test_results() {
+  tr_value=${GOCOV_ORB_TEST_RESULTS:-}
+  tr_ifs=$IFS
+  set -f
+  IFS=,
+  # shellcheck disable=SC2086 # unquoted on purpose: split on the commas
+  set -- $tr_value
+  set +f
+  IFS=
+  tr_patterns=$#
+  for tr_pat in "$@"; do
+    tr_pat=$(printf '%s' "$tr_pat" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    [ -n "$tr_pat" ] || continue
+    tr_matched=0
+    # shellcheck disable=SC2086 # unquoted on purpose: glob expansion
+    for tr_f in $tr_pat; do
+      [ -f "$tr_f" ] || continue
+      tr_matched=1
+      set -- "$@" "$tr_f"
+    done
+    [ "$tr_matched" -eq 1 ] || echo "gocov: warning: no test-results files match '$tr_pat'" >&2
+  done
+  IFS=$tr_ifs
+  shift "$tr_patterns"
+  if [ $# -eq 0 ]; then
+    echo "gocov: warning: no test results matched: $tr_value" >&2
+    return 0
+  fi
+  # A CLI with the command answers -h with its usage and exit status 0;
+  # one from before it refuses an unknown command with 1.
+  if ! "$dir/gocov" upload-tests -h >/dev/null 2>&1; then
+    echo "gocov: warning: gocov CLI ${cli#gocov } has no upload-tests command, so the test results were not uploaded: use a newer gocov CLI (an orb release that defaults to one, or the version parameter)" >&2
+    return 0
+  fi
+  # The token, server and part reach it through the environment, as they
+  # reach `gocov upload`.
+  echo "gocov: uploading test results: $*"
+  if ! "$dir/gocov" upload-tests "$@"; then
+    echo "gocov: warning: the test-results upload failed (see above); test results never fail the step" >&2
+  fi
+  return 0
+}
+
+# From here on every way out (the end of the script, fail(), gate_failed)
+# uploads the test results before the shell ends. An EXIT trap keeps the
+# status the script exits with, in bash, dash and busybox sh alike, and
+# the function always returns 0, so the step passes or fails on the
+# coverage alone. Not before this point: until the CLI is verified and
+# runs there is nothing to upload with.
+[ -z "${GOCOV_ORB_TEST_RESULTS:-}" ] || trap 'upload_test_results; rm -rf "$dir"' EXIT
 
 # --- upload
 gate_flag=

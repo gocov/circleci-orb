@@ -2,7 +2,8 @@ description: >
   Upload coverage file(s) to gocov. Downloads the pinned gocov CLI release
   for the executor (Linux or macOS, amd64 or arm64), verifies its sha256
   against the release's checksums.txt, and uploads the files matching
-  `files` as one report. Commit, branch, repository and pull request are
+  `files` as one report, then the JUnit XML reports matching
+  `test_results`, if set. Commit, branch, repository and pull request are
   detected by the CLI from CircleCI's own environment variables. Use it
   after the tests, in the job that wrote the coverage files.
 
@@ -22,6 +23,17 @@ parameters:
       upload and merged into one report, where a line any of them covers
       is covered, so they must share a coverage format; upload reports of
       different formats in separate steps, each with its own part.
+  test_results:
+    type: string
+    default: ""
+    description: >
+      JUnit XML test report(s) to upload after the coverage, for the
+      repository's list of slowest tests. Comma-separated, shell globs
+      allowed (e.g. "junit.xml" or "reports/*.xml"); empty uploads none.
+      They go up with the same token, server and part as the coverage,
+      whether or not the coverage upload succeeded, and never fail the
+      step: a pattern that matches nothing, a gocov CLI without the
+      upload-tests command or an upload that failed only warns.
   token:
     type: env_var_name
     default: GOCOV_TOKEN
@@ -78,6 +90,7 @@ steps:
       name: Upload coverage to gocov
       environment:
         GOCOV_ORB_FILES: <<parameters.files>>
+        GOCOV_ORB_TEST_RESULTS: <<parameters.test_results>>
         GOCOV_ORB_TOKEN_VAR: <<parameters.token>>
         GOCOV_ORB_PART: <<parameters.part>>
         GOCOV_ORB_IGNORE: <<parameters.ignore>>

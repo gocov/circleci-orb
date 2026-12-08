@@ -3,6 +3,14 @@
 Changes merged since the last release wait under `## Unreleased`; the
 next release moves them under its version.
 
+## Unreleased
+
+- A `test_results` parameter: JUnit XML reports, comma-separated paths
+  and globs, uploaded with `gocov upload-tests` after the coverage, with
+  the same token, server and part, for gocov's list of slowest tests. They
+  go up whatever became of the coverage upload, and never fail the step:
+  no match, a CLI without the command or a failed upload only warns.
+
 ## 1.3.0
 
 - Pin gocov CLI v0.44.0 (was v0.43.0).

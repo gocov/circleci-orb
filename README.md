@@ -67,6 +67,7 @@ orb.
 | Parameter | Default | Usage |
 |---|---|---|
 | `files` | `coverage.out` | Coverage file(s) to upload, comma-separated, shell globs allowed (`coverage.out`, `cover/*.out`). See [several files](#several-files). |
+| `test_results` | | JUnit XML test report(s) to upload after the coverage, comma-separated, shell globs allowed (`junit.xml`, `reports/*.xml`). Never fails the step. See [test results](#test-results). |
 | `token` | `GOCOV_TOKEN` | Name of the environment variable that holds the upload token: the variable's name, never the token itself. |
 | `part` | | Label for this upload when a commit's coverage is split across jobs; the server merges the parts for the same commit. See [parts](https://docs.gocov.dev/parts/). |
 | `ignore` | | Glob patterns for files to leave out of the report, comma-separated (`cmd/preview/**,*_mock.go`). See [ignoring files](https://docs.gocov.dev/ignoring-files/). |
@@ -130,7 +131,8 @@ fork. A project that turns it on does get the upload on fork builds too.
 With `fail_on_error: false` each of these prints a warning and the step
 passes, for pipelines that must never stop over coverage plumbing. Neither
 setting applies to a fork's build without a token, which always passes, or
-to a failed gate under `fail_on_gate`, which always fails.
+to a failed gate under `fail_on_gate`, which always fails. [Test
+results](#test-results) never fail the step either way.
 
 ## Failing the job on the gate
 
@@ -204,6 +206,28 @@ skip it, and their total leaves it out. List that part under **Carried
 parts** in the repository's gocov settings, and those commits take it from
 the last upload that measured it instead — see
 [Carrying a part forward](https://docs.gocov.dev/parts/#carrying-a-part-forward).
+
+## Test results
+
+Give `test_results` the JUnit XML reports the tests write, and gocov lists
+each branch's [slowest tests](https://docs.gocov.dev/test-results/) on the
+repository's page:
+
+```yaml
+- gocov/upload:
+    files: coverage.out
+    test_results: junit.xml
+```
+
+It takes comma-separated paths and globs, as `files` does. Every report
+they match goes up as one upload after the coverage, with the same token,
+server and part, whether or not the coverage upload landed or the gate
+passed. Test results never fail the step and never change its exit
+status, whatever `fail_on_error` says: a pattern that matches nothing, a
+gocov CLI without the `upload-tests` command, or an upload that does not
+land only prints a warning. [Slowest
+tests](https://docs.gocov.dev/test-results/) shows how each test runner
+writes JUnit XML.
 
 ## Self-hosting
 
