@@ -42,9 +42,10 @@ jobs:
           command: mkdir -p /tmp/gocov-e2e && python3 test/fake_server.py 18766 /tmp/gocov-e2e
           background: true
       - run:
-          name: Write a coverage profile and wait for the server
+          name: Write a coverage profile and a JUnit report, and wait for the server
           command: |
             printf 'mode: atomic\nexample.com/m/a.go:1.1,3.2 1 1\n' >coverage.out
+            printf '<testsuite name="orb"><testcase name="upload"/></testsuite>\n' >junit.xml
             for _ in $(seq 1 50); do
               (exec 3<>/dev/tcp/127.0.0.1/18766) 2>/dev/null && exit 0
               sleep 0.1
@@ -52,13 +53,27 @@ jobs:
             echo "the fake server did not start" >&2
             exit 1
       # The fake server answers that the commit failed its gate, which the
-      # command only reports unless fail_on_gate is set.
+      # command only reports unless fail_on_gate is set. The JUnit report
+      # goes up after the coverage, as a request of its own.
       - gocov/upload:
           files: coverage.out
+          test_results: junit.xml
           server: http://127.0.0.1:18766
       - run:
           name: Check what the CLI detected and sent
           command: python3 test/check_request.py /tmp/gocov-e2e/request.json e2e-token
+      # A pinned CLI without upload-tests sends no test results and the
+      # step only warns. The pin moves past v0.44.0, which has no such
+      # command, before test_results is released; test/e2e.sh holds the
+      # strict checks, on either side of that.
+      - run:
+          name: Check the test results the CLI sent
+          command: |
+            if [ -e /tmp/gocov-e2e/test-results.json ]; then
+              python3 test/check_request.py --test-results /tmp/gocov-e2e/test-results.json e2e-token
+            else
+              echo "no test results arrived: the pinned gocov CLI predates upload-tests"
+            fi
       # Two files in one step: a CLI from v0.42.0 on sends them as one
       # upload, an older one one per file, with a warning. Either way the
       # step passes and the request that arrived last carries a.go, which

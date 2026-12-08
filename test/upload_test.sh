@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Unit tests for src/scripts/upload.sh: the token, fork, file, checksum and
-# gate logic, with no network. test/stub_curl.sh stands in for curl and
+# Unit tests for src/scripts/upload.sh: the token, fork, file, checksum,
+# gate and test-results logic, with no network. test/stub_curl.sh stands in for curl and
 # serves a fake release whose "CLI" is a shell script that records how it
 # was called and exits with the code the case asked for. Every case runs
 # the script under both sh and bash, the two shells CircleCI runs a step
@@ -13,7 +13,7 @@ COMMAND="$PWD/src/commands/upload.yml"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 bin="$scratch/bin" release="$scratch/release" work="$scratch/work"
-mkdir -p "$bin" "$release" "$work/cover" "$work/my dir" "$work/cover/sub.out"
+mkdir -p "$bin" "$release" "$work/cover" "$work/my dir" "$work/cover/sub.out" "$work/junit/dir.xml"
 cp test/stub_curl.sh "$bin/curl"
 chmod +x "$bin/curl"
 # The script waits between download attempts; here the wait is only noted.
@@ -29,10 +29,23 @@ chmod +x "$bin/sleep"
 # ignore list it saw in the environment and its arguments, then exits with
 # $FAKE_GOCOV_EXIT_<file> for its last file (a.out reads
 # FAKE_GOCOV_EXIT_a_out), else $FAKE_GOCOV_EXIT, so a multi-file case can
-# fail one upload and not the other.
+# fail one upload and not the other. `upload-tests -h` is how the script
+# asks whether the CLI has that command, with the output thrown away, so
+# the fake notes it in $FAKE_GOCOV_PROBES and exits 0, or 1 as v0.44.0 and
+# older do when a case sets FAKE_GOCOV_NO_TESTS. An `upload-tests` call
+# prints a line of its own, GOCOV_TESTS_CALLED (calls counts only the
+# coverage uploads), and exits with $FAKE_GOCOV_TESTS_EXIT.
 cat >"$scratch/gocov" <<'FAKE'
 #!/bin/sh
 if [ "$1" = version ]; then echo "gocov ${FAKE_GOCOV_VERSION:-fake}"; exit 0; fi
+if [ "$1" = upload-tests ]; then
+  [ "${2:-}" != -h ] || echo probe >>"$FAKE_GOCOV_PROBES"
+  if [ -n "${FAKE_GOCOV_NO_TESTS:-}" ]; then echo "usage: gocov upload [flags] <coverage file>..." >&2; exit 1; fi
+  [ "${2:-}" != -h ] || exit 0
+  shift
+  echo "GOCOV_TESTS_CALLED token=${GOCOV_TOKEN:-<none>} server=${GOCOV_SERVER:-<none>} part=${GOCOV_PART:-<none>} args=$*"
+  exit "${FAKE_GOCOV_TESTS_EXIT:-0}"
+fi
 for last in "$@"; do :; done
 echo "GOCOV_CALLED token=${GOCOV_TOKEN:-<none>} server=${GOCOV_SERVER:-<none>} part=${GOCOV_PART:-<none>} ignore=${GOCOV_IGNORE:-<none>} args=$*"
 key=$(printf '%s' "$last" | tr -c 'A-Za-z0-9' '_')
@@ -65,6 +78,9 @@ chmod +x "$riscv/uname"
 for f in cov.out a.out b.out cover/x.out cover/y.out "my dir/c.out"; do
   printf 'mode: atomic\n' >"$work/$f"
 done
+for f in junit/unit.xml junit/e2e.xml "my dir/t.xml"; do
+  printf '<testsuite><testcase name="t"/></testsuite>\n' >"$work/$f"
+done
 
 fails=0
 OUT=""
@@ -77,13 +93,15 @@ EXTRA_PATH=""
 reset() {
   unset GOCOV_TOKEN MY_TOKEN GOCOV_SERVER GOCOV_PART GOCOV_IGNORE CIRCLE_PR_NUMBER \
     FAKE_GOCOV_EXIT FAKE_GOCOV_EXIT_a_out FAKE_GOCOV_EXIT_b_out FAKE_GOCOV_VERSION \
-    FAKE_CURL_FAILS
-  export GOCOV_ORB_FILES=cov.out GOCOV_ORB_TOKEN_VAR=GOCOV_TOKEN GOCOV_ORB_PART='' \
-    GOCOV_ORB_IGNORE='' GOCOV_ORB_SERVER='' GOCOV_ORB_FAIL_ON_ERROR=1 \
+    FAKE_CURL_FAILS FAKE_GOCOV_NO_TESTS FAKE_GOCOV_TESTS_EXIT
+  export GOCOV_ORB_FILES=cov.out GOCOV_ORB_TEST_RESULTS='' GOCOV_ORB_TOKEN_VAR=GOCOV_TOKEN \
+    GOCOV_ORB_PART='' GOCOV_ORB_IGNORE='' GOCOV_ORB_SERVER='' GOCOV_ORB_FAIL_ON_ERROR=1 \
     GOCOV_ORB_FAIL_ON_GATE=0 GOCOV_ORB_VERSION=v9.9.9
-  export FAKE_RELEASE_DIR="$release" FAKE_CURL_LOG="$scratch/curl.log"
+  export FAKE_RELEASE_DIR="$release" FAKE_CURL_LOG="$scratch/curl.log" \
+    FAKE_GOCOV_PROBES="$scratch/probes.log"
   EXTRA_PATH=""
   : >"$FAKE_CURL_LOG"
+  : >"$FAKE_GOCOV_PROBES"
 }
 
 run() { # run <expected-exit> <description>
@@ -110,6 +128,25 @@ downloads() { # downloads <count>: how many URLs the script asked curl for
   local n
   n=$(grep -c . "$FAKE_CURL_LOG" || true)
   [ "$n" = "$1" ] || { echo "  FAIL: $n download(s), want $1"; fails=$((fails + 1)); }
+}
+test_calls() { # test_calls <count>: how many times the script ran `gocov upload-tests`
+  local n
+  n=$(grep -c '^GOCOV_TESTS_CALLED' <<<"$OUT" || true)
+  [ "$n" = "$1" ] || { echo "  FAIL: $n upload-tests call(s), want $1"; fails=$((fails + 1)); }
+}
+probes() { # probes <count>: how many times the script asked the CLI whether it has upload-tests
+  local n
+  n=$(grep -c . "$FAKE_GOCOV_PROBES" || true)
+  [ "$n" = "$1" ] || { echo "  FAIL: $n upload-tests probe(s), want $1"; fails=$((fails + 1)); }
+}
+before() { # before <first> <second>: a line with <first> comes before any with <second>
+  local a b
+  a=$(grep -nF -- "$1" <<<"$OUT" | head -1 | cut -d: -f1)
+  b=$(grep -nF -- "$2" <<<"$OUT" | head -1 | cut -d: -f1)
+  if [ -z "$a" ] || [ -z "$b" ] || [ "$a" -ge "$b" ]; then
+    echo "  FAIL: '$1' does not come before '$2'"
+    fails=$((fails + 1))
+  fi
 }
 
 # The command hands the script its parameters under GOCOV_ORB_* names; the
@@ -435,6 +472,116 @@ cases() {
   run 3 "a failed gate wins over a failed upload, which is warned about"
   has "warning: 1 of 2 upload(s) failed"
   has "coverage gate failed"
+
+  # --- test results: after the coverage, whatever became of it, and never
+  # a change to the step's exit status
+  reset
+  export GOCOV_TOKEN=secret
+  run 0 "no test_results: no upload-tests, and the CLI is not asked about it"
+  test_calls 0
+  probes 0
+  lacks "test results"
+
+  reset
+  export GOCOV_TOKEN=secret GOCOV_ORB_TEST_RESULTS=' junit/*.xml, my dir/t.xml ,' \
+    GOCOV_ORB_SERVER=https://gocov.example GOCOV_ORB_PART=backend
+  run 0 "test results go up after the coverage, every match in one call, with its token, server and part"
+  has "uploading test results: junit/e2e.xml junit/unit.xml my dir/t.xml"
+  has "GOCOV_TESTS_CALLED token=secret server=https://gocov.example part=backend args=junit/e2e.xml junit/unit.xml my dir/t.xml"
+  before "GOCOV_CALLED" "GOCOV_TESTS_CALLED"
+  before "uploaded 1 file(s)" "GOCOV_TESTS_CALLED"
+  calls 1
+  test_calls 1
+  probes 1
+  # junit/dir.xml is a directory: a glob may match it, an upload must not.
+  lacks "dir.xml"
+  lacks "warning"
+
+  reset
+  export GOCOV_TOKEN=secret GOCOV_ORB_TEST_RESULTS=junit/unit.xml GOCOV_ORB_FILES=a.out,b.out \
+    FAKE_GOCOV_VERSION=v0.42.0
+  run 0 "test results follow several coverage files in one upload"
+  before "uploaded 2 file(s)" "GOCOV_TESTS_CALLED"
+  has "args=junit/unit.xml"
+  test_calls 1
+
+  reset
+  export GOCOV_TOKEN=secret GOCOV_ORB_TEST_RESULTS=junit/unit.xml FAKE_GOCOV_EXIT=1
+  run 1 "test results go up after a failed coverage upload, which still fails the step"
+  before "error: 1 of 1 upload(s) failed" "GOCOV_TESTS_CALLED"
+  test_calls 1
+
+  reset
+  export GOCOV_TOKEN=secret GOCOV_ORB_TEST_RESULTS=junit/unit.xml FAKE_GOCOV_EXIT=1 \
+    GOCOV_ORB_FAIL_ON_ERROR=0
+  run 0 "test results go up after a failed coverage upload that only warns"
+  before "warning: 1 of 1 upload(s) failed" "GOCOV_TESTS_CALLED"
+  test_calls 1
+
+  reset
+  export GOCOV_TOKEN=secret GOCOV_ORB_TEST_RESULTS=junit/unit.xml GOCOV_ORB_FAIL_ON_GATE=1 \
+    FAKE_GOCOV_EXIT=3
+  run 3 "test results go up after a failed gate, which still exits 3"
+  before "coverage gate failed" "GOCOV_TESTS_CALLED"
+  test_calls 1
+
+  reset
+  export GOCOV_TOKEN=secret GOCOV_ORB_TEST_RESULTS=junit/unit.xml FAKE_GOCOV_TESTS_EXIT=1
+  run 0 "a failed test-results upload only warns, with fail_on_error on"
+  has "warning: the test-results upload failed (see above); test results never fail the step"
+  has "uploaded 1 file(s)"
+  test_calls 1
+
+  reset
+  export GOCOV_TOKEN=secret GOCOV_ORB_TEST_RESULTS=junit/unit.xml GOCOV_ORB_FAIL_ON_GATE=1 \
+    FAKE_GOCOV_EXIT=3 FAKE_GOCOV_TESTS_EXIT=1
+  run 3 "a failed test-results upload leaves a failed gate's exit 3 alone"
+  has "warning: the test-results upload failed"
+
+  reset
+  export GOCOV_TOKEN=secret GOCOV_ORB_TEST_RESULTS=junit/unit.xml FAKE_GOCOV_NO_TESTS=1 \
+    FAKE_GOCOV_VERSION=v0.44.0
+  run 0 "a CLI without upload-tests warns, and uploads the coverage alone"
+  has "warning: gocov CLI v0.44.0 has no upload-tests command, so the test results were not uploaded: use a newer gocov CLI (an orb release that defaults to one, or the version parameter)"
+  has "uploaded 1 file(s)"
+  calls 1
+  test_calls 0
+  probes 1
+
+  reset
+  export GOCOV_TOKEN=secret GOCOV_ORB_TEST_RESULTS='nope/*.xml, missing.xml'
+  run 0 "test results that match nothing warn, and the CLI is not asked about them"
+  has "warning: no test-results files match 'nope/*.xml'"
+  has "warning: no test-results files match 'missing.xml'"
+  has "warning: no test results matched: nope/*.xml, missing.xml"
+  has "uploaded 1 file(s)"
+  test_calls 0
+  probes 0
+
+  reset
+  export GOCOV_TOKEN=secret GOCOV_ORB_TEST_RESULTS='nope.xml,junit/unit.xml'
+  run 0 "a test-results pattern that matches nothing warns, the rest upload"
+  has "warning: no test-results files match 'nope.xml'"
+  has "args=junit/unit.xml"
+  lacks "no test results matched"
+
+  reset
+  export CIRCLE_PR_NUMBER=42 GOCOV_ORB_TEST_RESULTS=junit/unit.xml
+  run 0 "a fork's build without a token uploads no test results either"
+  has "Skipping the coverage upload"
+  lacks "warning"
+  test_calls 0
+  probes 0
+  downloads 0
+
+  # The trap is set once the CLI is verified: a binary that does not match
+  # its checksum is never asked anything.
+  reset
+  export GOCOV_TOKEN=secret GOCOV_ORB_TEST_RESULTS=junit/unit.xml FAKE_RELEASE_DIR="$tampered"
+  run 1 "a CLI that fails its checksum uploads no test results"
+  has "sha256 mismatch"
+  test_calls 0
+  probes 0
 }
 
 for SH in sh bash; do

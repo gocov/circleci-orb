@@ -1,0 +1,24 @@
+description: >
+  Upload the tests' JUnit XML report next to the coverage, and gocov lists
+  each branch's slowest tests. The report goes up after the coverage, with
+  the same token and part, and never fails the step.
+usage:
+  version: 2.1
+  orbs:
+    gocov: gocov/gocov@1
+  jobs:
+    test:
+      docker:
+        - image: cimg/go:1.27
+      steps:
+        - checkout
+        - run:
+            name: Run the tests
+            command: gotestsum --junitfile junit.xml -- -covermode=atomic -coverprofile=coverage.out ./...
+        - gocov/upload:
+            files: coverage.out
+            test_results: junit.xml
+  workflows:
+    test:
+      jobs:
+        - test
