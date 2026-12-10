@@ -78,7 +78,7 @@ parameters:
       of fail_on_error, which cannot soften a failed gate.
   version:
     type: string
-    default: v0.45.0
+    default: v0.45.1
     description: >
       gocov CLI version to download, as a gocov/gocov release tag. The
       default is the version this orb release was tested against. A CLI
